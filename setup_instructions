@@ -1,0 +1,18 @@
+# M5 Core2 Actuator Node
+
+west build -p always -b m5stack_core2/esp32/procpu m5core2_actuator_node
+
+west flash --esp-device /dev/cu.usbserial-54780266041 --esp-baud-rate 115200
+
+# ESP32C3
+
+west build -p always -b esp32c3_devkitm esp32c3_base_node
+
+west flash --esp-device /dev/tty.usbserial-130 --esp-baud-rate 115200
+
+# Raspberry Pi + RTL2832U TV Tuner
+
+
+
+# Web Dashboard
+
