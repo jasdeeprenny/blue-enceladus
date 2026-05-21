@@ -3,7 +3,7 @@
 ## Aircraft Topic
 
 Topic:
-`skygaurd/gateway/aircraft`
+`skyguard/gateway/aircraft`
 
 Example payload:
 ```json
