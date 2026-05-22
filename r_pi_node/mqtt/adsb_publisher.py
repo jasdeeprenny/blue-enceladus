@@ -10,7 +10,7 @@ MQTT_TOPIC     = "skyguard/gateway/aircraft"
 MQTT_CLIENT_ID = "r-pi"
 POLL_INTERVAL  = 1.0
 QOS            = 1
-CA_CERT_PATH   = "./config/ca.crt"
+CA_CERT_PATH   = "../mqtt/config/ca.crt"
 
 # Callback when connected to the MQTT broker
 def on_connect(client, userdata, flags, reason_code, properties):
