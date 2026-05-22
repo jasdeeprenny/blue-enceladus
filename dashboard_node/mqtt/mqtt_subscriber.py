@@ -1,12 +1,13 @@
 import paho.mqtt.client as mqtt
 import json
-from influx_client import send_raw, send_processed
+from influx.influx_client import send_raw, send_processed
 
 BROKER_IP = "172.20.10.13"
-BROKER_PORT = 1883
+BROKER_PORT = 8883
 MQTT_CLIENT_ID = "PC"
 MQTT_TOPIC_RAW = "skyguard/gateway/aircraft"
 MQTT_TOPIC_PROCESSED = "skyguard/base/risk"
+CA_CERT_PATH = "./mqtt/ca.crt"
 
 # Callback when connected to the MQTT broker
 def on_connect(client, userdata, flags, reason_code, properties):
@@ -47,6 +48,9 @@ def init_subscriber():
         client_id=MQTT_CLIENT_ID,
         reconnect_on_failure=True
     )
+    
+    # TLS setup
+    client.tls_set(ca_certs=CA_CERT_PATH)
 
     # Establish callbacks
     client.on_connect = on_connect

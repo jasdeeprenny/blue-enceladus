@@ -22,10 +22,10 @@ def send_raw(data):
     p = (Point("aircraft"))
 
     if "hex" in data:
-        p = p.field("hex", data["hex"])
+        p = p.tag("hex", data["hex"])
     
-    if "callsign" in data:
-        p = p.field("callsign", data["callsign"])
+    if "callsign" in data and data["callsign"]:
+        p = p.tag("callsign", data["callsign"])
 
     if "altitude" in data:
         p = p.field("altitude", data["altitude"])

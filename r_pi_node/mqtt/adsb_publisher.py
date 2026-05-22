@@ -4,12 +4,13 @@ import requests
 import paho.mqtt.client as mqtt
 
 DUMP1090_URL   = "http://localhost:8080/data.json"
-MQTT_BROKER    = "localhost"
-MQTT_PORT      = 1883
+MQTT_BROKER    = "172.20.10.13"
+MQTT_PORT      = 8883
 MQTT_TOPIC     = "skyguard/gateway/aircraft"
 MQTT_CLIENT_ID = "r-pi"
 POLL_INTERVAL  = 1.0
 QOS            = 1
+CA_CERT_PATH   = "./config/ca.crt"
 
 # Callback when connected to the MQTT broker
 def on_connect(client, userdata, flags, reason_code, properties):
@@ -70,6 +71,9 @@ def main():
         client_id=MQTT_CLIENT_ID,
         reconnect_on_failure=True
     )
+
+    # TLS setup
+    client.tls_set(ca_certs=CA_CERT_PATH)
 
     # Establish callbacks
     client.on_connect = on_connect

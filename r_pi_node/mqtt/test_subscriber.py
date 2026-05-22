@@ -1,7 +1,7 @@
 import json
 import paho.mqtt.client as mqtt
 
-BROKER_IP = "192.168.4.77"
+BROKER_IP = "172.20.10.13"
 BROKER_PORT = 1883
 MQTT_CLIENT_ID = "test-client"
 MQTT_TOPIC = "skyguard/gateway/aircraft"
