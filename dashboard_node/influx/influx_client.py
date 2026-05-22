@@ -23,9 +23,8 @@ def send_raw(data):
 
     if "hex" in data:
         p = p.tag("hex", data["hex"])
-    
-    if "callsign" in data and data["callsign"]:
-        p = p.tag("callsign", data["callsign"])
+
+    p = p.tag("callsign", (data.get("callsign") or "unknown").strip())
 
     if "altitude" in data:
         p = p.field("altitude", data["altitude"])
