@@ -24,8 +24,9 @@
 
 BaseLocation base_location = {
     .locked = true,
-    .latitude_e7 = -278540000,     // -27.8540000
-    .longitude_e7 = 1533730000,    // 153.3730000
+
+    .latitude_e7 = -274997000,     // -27.4997000
+    .longitude_e7 = 1530147000,    // 153.0147000
 
     .geofence_radius_m = 500.0f,
     .warning_radius_m = 2000.0f,
@@ -222,7 +223,7 @@ static bool gga_sentence_is_usable(const char *sentence)
     field_count = split_nmea_fields(copy, fields, 16);
 
     if (field_count < 9) {
-        printk("GGA parse failed: not enough fields, count=%d\n", field_count);
+        //printk("GGA parse failed: not enough fields, count=%d\n", field_count);
         return false;
     }
 
@@ -230,10 +231,11 @@ static bool gga_sentence_is_usable(const char *sentence)
     int num_sats = atoi(fields[7]);
     int hdop_x100 = (int)(atof(fields[8]) * 100.0f);
 
-    printk("GGA quality: fix=%d sats=%d hdop_x100=%d\n",
-           fix_quality,
-           num_sats,
-           hdop_x100);
+    
+    // printk("GGA quality: fix=%d sats=%d hdop_x100=%d\n",
+    //        fix_quality,
+    //        num_sats,
+    //        hdop_x100);
 
     if (fix_quality <= 0) {
         return false;
@@ -404,10 +406,10 @@ static void handle_nmea_sentence(const char *sentence)
         return;
     }
 
-    printk("GGA sentence: %s\n", sentence);
+    //printk("GGA sentence: %s\n", sentence);
 
     if (!gga_sentence_is_usable(sentence)) {
-        printk("GGA sentence is not usable yet\n");
+        //printk("GGA sentence is not usable yet\n");
         return;
     }
 
@@ -420,10 +422,10 @@ static void handle_nmea_sentence(const char *sentence)
         return;
     }
 
-    printk("GGA position: lat_e7=%d lon_e7=%d alt_mm=%d\n",
-           lat_e7,
-           lon_e7,
-           alt_mm);
+    // printk("GGA position: lat_e7=%d lon_e7=%d alt_mm=%d\n",
+    //        lat_e7,
+    //        lon_e7,
+    //        alt_mm);
 
     process_base_candidate(lat_e7, lon_e7, alt_mm);
 }
@@ -494,7 +496,7 @@ static void gnss_thread(void *p1, void *p2, void *p3) {
     printk("GNSS: I2C bus is ready\n");
 
     while (1) {
-
+        
         gnss_drain_sam_stream();
 
         if (!gnss_base_is_locked()) {
@@ -508,25 +510,23 @@ static void gnss_thread(void *p1, void *p2, void *p3) {
             int ret = sam_m8q_read_available_bytes(&available);
 
             if (ret != 0) {
-                printk("SAM-M8Q read available failed: %d\n", ret);
+                //printk("SAM-M8Q read available failed: %d\n", ret);
                 k_sleep(K_MSEC(100));
                 continue;
             }
 
-            printk("SAM-M8Q available bytes: %u\n", available);
+            //printk("SAM-M8Q available bytes: %u\n", available);
             
-            printk("GNSS: base not locked, polling fast\n");
+            //printk("GNSS: base not locked, polling fast\n");
             k_sleep(K_MSEC(100));
         } else {
             // after base location is locked (polling SAM for heartbeat)
                 // poll SAM every 1s
                 // DON't update base location
             
-            printk("GNSS: base locked, polling slow\n");
+            //printk("GNSS: base locked, polling slow\n");
             k_sleep(K_MSEC(1000));
         }
-
-        k_sleep(K_SECONDS(1));
     }
 }
 

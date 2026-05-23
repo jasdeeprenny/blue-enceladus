@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "common.h"
+
 #define MAX_TRACKED_AIRCRAFT    16
 #define AIRCRAFT_CALLSIGN_LEN   9   // 8 chars + '\0'
 
@@ -14,23 +16,6 @@
 #define AIRCRAFT_VALID_SPEED     (1u << 3)
 #define AIRCRAFT_VALID_TRACK     (1u << 4)
 #define AIRCRAFT_VALID_VELOCITY  (AIRCRAFT_VALID_SPEED | AIRCRAFT_VALID_TRACK)
-
-
-
-typedef struct {
-    uint32_t hex_id;
-
-    char callsign[AIRCRAFT_CALLSIGN_LEN];
-
-    int32_t latitude_e7;
-    int32_t longitude_e7;
-    int32_t altitude_ft;
-
-    uint16_t speed_kt_x10;
-    uint16_t track_deg_x10;
-
-    uint32_t valid_flags;
-} AircraftTelemetryMsg;
 
 typedef struct {
     bool in_use;

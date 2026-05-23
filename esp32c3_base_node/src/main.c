@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <string.h>
+#include <stdbool.h>
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -12,15 +13,14 @@
 #include "common.h"
 #include "mqtt_client.h"
 #include "json_utils.h"
-#include "tracking_thread.h"
 
 LOG_MODULE_REGISTER(app_main, LOG_LEVEL_DBG);
 
-#define ADSB_TOPIC "adsb/aircraft"
+#define ADSB_TOPIC "skyguard/gateway/aircraft"
 #define ACTUATOR_TOPIC  "actuator/cmd"
 
-#define WIFI_SSID "Linksys"
-#define WIFI_PSK  "Kotk@pur@"
+#define WIFI_SSID "iPhone"
+#define WIFI_PSK  "Ks201106"
 
 #define CMD_JSON_BUF_SIZE 128
 
@@ -32,6 +32,9 @@ static struct net_mgmt_event_callback ipv4_cb;
 K_SEM_DEFINE(wifi_connected_sem, 0, 1);
 K_SEM_DEFINE(ipv4_bound_sem, 0, 1);
 
+static volatile bool wifi_connected;
+static volatile bool ipv4_ready;
+
 static void wifi_event_handler(struct net_mgmt_event_callback *cb,
 			       uint64_t mgmt_event,
 			       struct net_if *iface)
@@ -39,11 +42,17 @@ static void wifi_event_handler(struct net_mgmt_event_callback *cb,
 	switch (mgmt_event) {
 	case NET_EVENT_WIFI_CONNECT_RESULT:
 		LOG_INF("Wi-Fi connected");
+		wifi_connected = true;
 		k_sem_give(&wifi_connected_sem);
 		break;
  
 	case NET_EVENT_WIFI_DISCONNECT_RESULT:
 		LOG_INF("Wi-Fi disconnected");
+		wifi_connected = false;
+		ipv4_ready = false;
+		k_sem_reset(&wifi_connected_sem);
+   		k_sem_reset(&ipv4_bound_sem);
+		
 		break;
  
 	default:
@@ -72,6 +81,7 @@ static void ipv4_event_handler(struct net_mgmt_event_callback *cb,
 		      sizeof(addr));
  
 	LOG_INF("DHCP bound, IPv4 address: %s", addr);
+	ipv4_ready = true;
 	k_sem_give(&ipv4_bound_sem);
 }
 
@@ -83,6 +93,9 @@ static int wifi_connect_blocking(void)
 		LOG_ERR("No default network interface");
 		return -ENODEV;
 	}
+
+	k_sem_reset(&wifi_connected_sem);
+    k_sem_reset(&ipv4_bound_sem);
 
 	struct wifi_connect_req_params wifi_params = {
 		.ssid = WIFI_SSID,
@@ -121,13 +134,46 @@ static int wifi_connect_blocking(void)
 	return 0;
 }
 
+static int wifi_reconnect_blocking(void)
+{
+    struct net_if *iface = net_if_get_default();
+
+    net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface, NULL, 0);
+    k_sleep(K_SECONDS(5));
+
+    return wifi_connect_blocking();
+}
+
+static int mqtt_connect_and_subscribe(const char *const *topics, size_t topic_count)
+{
+	int rc;
+
+	rc = mqtt_client_connect(&client_ctx);
+	if (rc != 0) {
+		LOG_ERR("mqtt_client_connect failed: %d", rc);
+		return rc;
+	}
+
+	rc = mqtt_client_subscribe(&client_ctx,
+				   topics,
+				   topic_count,
+				   MQTT_QOS_0_AT_MOST_ONCE);
+	if (rc != 0) {
+		LOG_ERR("mqtt_client_subscribe failed: %d", rc);
+		mqtt_comm_disconnect(&client_ctx);
+		return rc;
+	}
+
+	LOG_INF("MQTT connected and subscribed");
+	return 0;
+}
+
 static void mqtt_message_handler(const char *topic,
 				 const uint8_t *payload,
 				 size_t payload_len)
 {
 	int rc;
 	struct adsb_aircraft_data aircraft_data;
-    AircraftTelemetryMsg msg = {0};
  
 	if (strcmp(topic, ADSB_TOPIC) != 0) {
 		return;
@@ -141,20 +187,20 @@ static void mqtt_message_handler(const char *topic,
 	// Populate AircraftJsonQueueItem
 	AircraftJsonQueueItem item;
 	char json_buf[CONFIG_MQTT_PAYLOAD_SIZE + 1];
-
+ 
 	if (payload_len >= sizeof(json_buf)) {
 		LOG_ERR("Payload too large for json_buf (%zu bytes)", payload_len);
 		return;
 	}
-
+ 
 	memcpy(json_buf, payload, payload_len);
 	json_buf[payload_len] = '\0';
 
-    memcpy(item.payload, json_buf, payload_len + 1);
+	memcpy(item.payload, json_buf, payload_len + 1);
     item.len = payload_len;
     item.rx_time_ms = k_uptime_get_32();
 
-    int ret = k_msgq_put(&compute_queue, &item, K_NO_WAIT);
+	int ret = k_msgq_put(&compute_queue, &item, K_NO_WAIT);
 
     if (ret != 0) {
         /*
@@ -165,19 +211,13 @@ static void mqtt_message_handler(const char *topic,
         k_msgq_purge(&compute_queue);
         k_msgq_put(&compute_queue, &item, K_NO_WAIT);
     }
-
-	
+ 
 	// rc = decode_adsb_aircraft_json(json_buf, payload_len, &aircraft_data);
 	// if (rc != 0) {
 	// 	LOG_ERR("ADS-B decode failed: %d", rc);
 	// 	return;
 	// }
-
-	// if (!decode_aircraft_json(&item, item.len, &msg)) {
-	// 	// error decoding aircraft json payload
-	// 	continue;
-	// }
-
+ 
 	// if (k_msgq_put(&compute_queue, &aircraft_data, K_NO_WAIT) != 0) {
 	// 	LOG_WRN("compute_queue full — dropping ADS-B frame for %s",
 	// 		aircraft_data.hex);
@@ -189,6 +229,7 @@ int main(void)
 	aircraft_tracking_init();
 
 	int rc;
+
 	char cmd_json[CMD_JSON_BUF_SIZE];
 	struct actuator_command cmd;
 
@@ -209,10 +250,10 @@ int main(void)
 				     NET_EVENT_IPV4_DHCP_BOUND);
 	net_mgmt_add_event_callback(&ipv4_cb);
 
-	rc = wifi_connect_blocking();
-	if (rc != 0) {
-		LOG_ERR("Wi-Fi failed: %d", rc);
-		return 0;
+	/* Connect Wi-Fi forever until successful */
+	while (wifi_connect_blocking() != 0) {
+		LOG_ERR("Wi-Fi failed — retrying in 5 seconds");
+		k_sleep(K_SECONDS(5));
 	}
 
 	LOG_INF("Wi-Fi ready. Starting MQTT.");
@@ -223,65 +264,75 @@ int main(void)
 		return 0;
 	}
 
-	rc = mqtt_client_connect(&client_ctx);
-	if (rc != 0) {
-		LOG_ERR("mqtt_client_connect failed: %d", rc);
-		return 0;
-	}
-
-	rc = mqtt_client_subscribe(&client_ctx,
-				   topics,
-				   ARRAY_SIZE(topics),
-				   MQTT_QOS_0_AT_MOST_ONCE);
-	if (rc != 0) {
-		LOG_ERR("mqtt_client_subscribe failed: %d", rc);
-		return 0;
+	/* Connect MQTT forever until successful */
+	while (mqtt_connect_and_subscribe(topics, ARRAY_SIZE(topics)) != 0) {
+		LOG_ERR("MQTT setup failed — retrying in 5 seconds");
+		k_sleep(K_SECONDS(5));
 	}
 
 	LOG_INF("Subscribed to %s", ADSB_TOPIC);
 
 	while (1) {
 
-		rc = mqtt_client_process(&client_ctx);
-		if (rc != 0) {
-			LOG_ERR("MQTT process error %d — reconnecting", rc);
+		if (!wifi_connected || !ipv4_ready) {
+			LOG_ERR("Wi-Fi/IP down — reconnecting");
+
 			mqtt_comm_disconnect(&client_ctx);
 
-			rc = mqtt_client_connect(&client_ctx);
-			if (rc != 0) {
-				LOG_ERR("Reconnect failed: %d", rc);
-				k_sleep(K_SECONDS(3));
-				continue;
+			while (wifi_reconnect_blocking() != 0) {
+				LOG_ERR("Wi-Fi reconnect failed — retrying");
+				k_sleep(K_SECONDS(5));
 			}
 
-			rc = mqtt_client_subscribe(&client_ctx,
-									topics,
-									ARRAY_SIZE(topics),
-									MQTT_QOS_0_AT_MOST_ONCE);
-			if (rc != 0) {
-				LOG_ERR("Re-subscribe failed: %d", rc);
-			} else {
-				LOG_INF("Reconnected and re-subscribed");
+			while (mqtt_connect_and_subscribe(topics, ARRAY_SIZE(topics)) != 0) {
+				LOG_ERR("MQTT reconnect failed — retrying");
+				k_sleep(K_SECONDS(5));
 			}
 
 			continue;
 		}
 
+		if (!mqtt_client_is_connected()) {
+			LOG_ERR("MQTT disconnected — reconnecting");
+
+			mqtt_comm_disconnect(&client_ctx);
+
+			while (mqtt_connect_and_subscribe(topics, ARRAY_SIZE(topics)) != 0) {
+				LOG_ERR("MQTT reconnect failed — retrying");
+				k_sleep(K_SECONDS(5));
+			}
+
+			continue;
+		}
+
+		rc = mqtt_client_process(&client_ctx);
+		if (rc != 0) {
+			LOG_ERR("MQTT process error %d", rc);
+			mqtt_comm_disconnect(&client_ctx);
+			continue;
+		}
+
 		while (k_msgq_get(&actuator_command_queue, &cmd, K_NO_WAIT) == 0) {
-			
-			rc = encode_actuator_command_json(&cmd, cmd_json, sizeof(cmd_json));
+
+			rc = encode_actuator_command_json(&cmd,
+							  cmd_json,
+							  sizeof(cmd_json));
 			if (rc != 0) {
 				LOG_ERR("Failed to encode actuator command: %d", rc);
 				continue;
 			}
 
 			rc = mqtt_client_publish(&client_ctx,
-									ACTUATOR_TOPIC,
-									cmd_json,
-									MQTT_QOS_1_AT_LEAST_ONCE);
+						 ACTUATOR_TOPIC,
+						 cmd_json,
+						 MQTT_QOS_1_AT_LEAST_ONCE);
 			if (rc != 0) {
 				LOG_ERR("mqtt_client_publish failed: %d", rc);
+				mqtt_comm_disconnect(&client_ctx);
+				break;
 			}
 		}
 	}
+
+	return 0;
 }

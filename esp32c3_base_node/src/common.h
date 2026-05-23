@@ -55,6 +55,7 @@ typedef struct {
     uint32_t valid_flags;
 } AircraftTelemetryMsg;
 
+
 /* Command sent to the actuator over MQTT */
 struct actuator_command {
 	char    target_hex[ADSB_HEX_LEN];

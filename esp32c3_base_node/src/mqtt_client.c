@@ -289,21 +289,6 @@ static int poll_mqtt_socket(struct mqtt_client *client, int timeout_ms)
 	return rc;
 }
 
-static bool mqtt_topic_equals(const struct mqtt_topic *topic,
-			      const char *expected)
-{
-	size_t expected_len;
-
-	if (topic == NULL || topic->topic.utf8 == NULL || expected == NULL) {
-		return false;
-	}
-
-	expected_len = strlen(expected);
-
-	return topic->topic.size == expected_len &&
-	       memcmp(topic->topic.utf8, expected, expected_len) == 0;
-}
-
 static int copy_topic_to_cstr(const struct mqtt_topic *topic,
 			      char *dst,
 			      size_t dst_size)
