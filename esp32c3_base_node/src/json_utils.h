@@ -36,4 +36,8 @@ int encode_actuator_command_json(const struct actuator_command *cmd,
 				 				 char *buffer,
 				 				 size_t buf_size);
 
+bool decode_aircraft_json(const char *payload,
+                                 size_t len,
+                                 AircraftTelemetryMsg *out_msg);
+
 #endif /* JSON_UTILS_H */

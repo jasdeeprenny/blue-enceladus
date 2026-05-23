@@ -30,6 +30,31 @@ struct adsb_aircraft_data {
 	int32_t track;
 };
 
+#define AIRCRAFT_JSON_MAX_LEN           256
+typedef struct {
+    char payload[AIRCRAFT_JSON_MAX_LEN];
+    size_t len;
+    uint32_t rx_time_ms;
+} AircraftJsonQueueItem;
+
+
+#define AIRCRAFT_CALLSIGN_LEN   9   // 8 chars + '\0'
+
+typedef struct {
+    uint32_t hex_id;
+
+    char callsign[AIRCRAFT_CALLSIGN_LEN];
+
+    int32_t latitude_e7;
+    int32_t longitude_e7;
+    int32_t altitude_ft;
+
+    uint16_t speed_kt_x10;
+    uint16_t track_deg_x10;
+
+    uint32_t valid_flags;
+} AircraftTelemetryMsg;
+
 /* Command sent to the actuator over MQTT */
 struct actuator_command {
 	char    target_hex[ADSB_HEX_LEN];

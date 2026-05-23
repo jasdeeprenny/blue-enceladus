@@ -12,6 +12,7 @@
 #include "common.h"
 #include "mqtt_client.h"
 #include "json_utils.h"
+#include "tracking_thread.h"
 
 LOG_MODULE_REGISTER(app_main, LOG_LEVEL_DBG);
 
@@ -126,6 +127,7 @@ static void mqtt_message_handler(const char *topic,
 {
 	int rc;
 	struct adsb_aircraft_data aircraft_data;
+    AircraftTelemetryMsg msg = {0};
  
 	if (strcmp(topic, ADSB_TOPIC) != 0) {
 		return;
@@ -136,30 +138,56 @@ static void mqtt_message_handler(const char *topic,
 	LOG_INF("Payload: %s", payload);
 	LOG_INF("===========================================");
 
+	// Populate AircraftJsonQueueItem
+	AircraftJsonQueueItem item;
 	char json_buf[CONFIG_MQTT_PAYLOAD_SIZE + 1];
- 
+
 	if (payload_len >= sizeof(json_buf)) {
 		LOG_ERR("Payload too large for json_buf (%zu bytes)", payload_len);
 		return;
 	}
- 
+
 	memcpy(json_buf, payload, payload_len);
 	json_buf[payload_len] = '\0';
- 
-	rc = decode_adsb_aircraft_json(json_buf, payload_len, &aircraft_data);
-	if (rc != 0) {
-		LOG_ERR("ADS-B decode failed: %d", rc);
-		return;
-	}
- 
-	if (k_msgq_put(&compute_queue, &aircraft_data, K_NO_WAIT) != 0) {
-		LOG_WRN("compute_queue full — dropping ADS-B frame for %s",
-			aircraft_data.hex);
-	}
+
+    memcpy(item.payload, json_buf, payload_len + 1);
+    item.len = payload_len;
+    item.rx_time_ms = k_uptime_get_32();
+
+    int ret = k_msgq_put(&compute_queue, &item, K_NO_WAIT);
+
+    if (ret != 0) {
+        /*
+         * Queue is full. For aircraft telemetry, freshest data is usually
+         * more useful than old backlog, so purge old items and keep newest.
+         */
+		printk("compute_queue full - purging queue for fresh data\n");
+        k_msgq_purge(&compute_queue);
+        k_msgq_put(&compute_queue, &item, K_NO_WAIT);
+    }
+
+	
+	// rc = decode_adsb_aircraft_json(json_buf, payload_len, &aircraft_data);
+	// if (rc != 0) {
+	// 	LOG_ERR("ADS-B decode failed: %d", rc);
+	// 	return;
+	// }
+
+	// if (!decode_aircraft_json(&item, item.len, &msg)) {
+	// 	// error decoding aircraft json payload
+	// 	continue;
+	// }
+
+	// if (k_msgq_put(&compute_queue, &aircraft_data, K_NO_WAIT) != 0) {
+	// 	LOG_WRN("compute_queue full — dropping ADS-B frame for %s",
+	// 		aircraft_data.hex);
+	// }
 }
 
 int main(void)
 {
+	aircraft_tracking_init();
+
 	int rc;
 	char cmd_json[CMD_JSON_BUF_SIZE];
 	struct actuator_command cmd;
