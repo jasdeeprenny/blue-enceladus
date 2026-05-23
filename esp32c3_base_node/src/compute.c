@@ -68,30 +68,28 @@ void compute_thread(void)
 
 		// risk engine should output to populate actuator_command (cmd)
 			// find hex_id, risk, and track (?), of most dangerous aircraft
-		
+
+		// memset(&cmd, 0, sizeof(cmd));
+
+		// strncpy(cmd.target_hex, aircraft.hex, sizeof(cmd.target_hex) - 1);
+		// cmd.target_hex[sizeof(cmd.target_hex) - 1] = '\0';
 
 
-		memset(&cmd, 0, sizeof(cmd));
+		// /* Placeholder risk level — update with real logic. */
+		// strncpy(cmd.risk, "low", sizeof(cmd.risk) - 1);
+		// cmd.risk[sizeof(cmd.risk) - 1] = '\0';
 
-		strncpy(cmd.target_hex, aircraft.hex, sizeof(cmd.target_hex) - 1);
-		cmd.target_hex[sizeof(cmd.target_hex) - 1] = '\0';
+		// cmd.track = aircraft.track;
 
+		// if (k_msgq_put(&actuator_command_queue, &cmd, K_NO_WAIT) != 0) {
+		// 	LOG_WRN("actuator_command_queue full — purging oldest entry");
+		// 	k_msgq_purge(&actuator_command_queue);
 
-		/* Placeholder risk level — update with real logic. */
-		strncpy(cmd.risk, "low", sizeof(cmd.risk) - 1);
-		cmd.risk[sizeof(cmd.risk) - 1] = '\0';
-
-		cmd.track = aircraft.track;
-
-		if (k_msgq_put(&actuator_command_queue, &cmd, K_NO_WAIT) != 0) {
-			LOG_WRN("actuator_command_queue full — purging oldest entry");
-			k_msgq_purge(&actuator_command_queue);
-
-			if (k_msgq_put(&actuator_command_queue,
-				       &cmd, K_NO_WAIT) != 0) {
-				LOG_ERR("Failed to enqueue actuator command after purge");
-			}
-		}
+		// 	if (k_msgq_put(&actuator_command_queue,
+		// 		       &cmd, K_NO_WAIT) != 0) {
+		// 		LOG_ERR("Failed to enqueue actuator command after purge");
+		// 	}
+		// }
 	}
 }
 

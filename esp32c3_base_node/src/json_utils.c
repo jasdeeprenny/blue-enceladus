@@ -123,36 +123,88 @@ static const struct json_obj_descr actuator_command_encode_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, track,      JSON_TOK_NUMBER),
 };
 
-int encode_actuator_command_json(const struct actuator_command *cmd,
+struct display_cmd_encode {
+    uint32_t hex_id;
+    const char *callsign;
+    const char *risk;
+
+    int32_t distance_m_x10;
+    int32_t bearing_deg_x10;
+    int32_t cpa_distance_m_x10;
+    int32_t cpa_time_s_x10;
+
+    int32_t latitude_e7;
+    int32_t longitude_e7;
+
+    int32_t altitude_m_x10;
+    uint16_t speed_kt_x10;
+};
+
+static const struct json_obj_descr display_cmd_encode_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, hex_id, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, callsign, JSON_TOK_STRING),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, risk, JSON_TOK_STRING),
+
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, distance_m_x10, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, bearing_deg_x10, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, cpa_distance_m_x10, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, cpa_time_s_x10, JSON_TOK_NUMBER),
+
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, latitude_e7, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, longitude_e7, JSON_TOK_NUMBER),
+
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, altitude_m_x10, JSON_TOK_NUMBER),
+    JSON_OBJ_DESCR_PRIM(struct display_cmd_encode, speed_kt_x10, JSON_TOK_NUMBER),
+};
+
+
+// encode_dashboard_command_json
+
+int encode_display_cmd_json(const display_cmd *cmd,
 				 				 char *buffer,
 				 				 size_t buf_size)
 {
 	int ret;
-	struct actuator_command_encode enc;
+	struct display_cmd_encode enc;
 
 	if (cmd == NULL || buffer == NULL || buf_size == 0) {
 		return -EINVAL;
 	}
 
-	if (cmd->target_hex[0] == '\0') {
-		LOG_ERR("actuator_command target_hex is empty");
+	if (cmd->callsign[0] == '\0') {
+		LOG_ERR("display_cmd callsign is empty");
 		return -EINVAL;
 	}
 
-	/* Point the encode struct at the source arrays — no copy needed. */
-	enc.target_hex = cmd->target_hex;
-	enc.risk       = cmd->risk;
-	enc.track      = cmd->track;
+    if (cmd->risk[0] == '\0') {
+        LOG_ERR("display_cmd risk is empty");
+        return -EINVAL;
+    }
 
-	ret = json_obj_encode_buf(actuator_command_encode_descr,
-				  ARRAY_SIZE(actuator_command_encode_descr),
-				  &enc,
-				  buffer,
-				  buf_size);
-	if (ret < 0) {
-		LOG_ERR("Failed to encode actuator command JSON: %d", ret);
-		return ret;
-	}
+    enc.hex_id = cmd->hex_id;
+    enc.callsign = cmd->callsign;
+    enc.risk = cmd->risk;
+
+    enc.distance_m_x10 = cmd->distance_m_x10;
+    enc.bearing_deg_x10 = cmd->bearing_deg_x10;
+    enc.cpa_distance_m_x10 = cmd->cpa_distance_m_x10;
+    enc.cpa_time_s_x10 = cmd->cpa_time_s_x10;
+
+    enc.latitude_e7 = cmd->latitude_e7;
+    enc.longitude_e7 = cmd->longitude_e7;
+
+    enc.altitude_m_x10 = cmd->altitude_m_x10;
+    enc.speed_kt_x10 = cmd->speed_kt_x10;
+
+    ret = json_obj_encode_buf(display_cmd_encode_descr,
+                              ARRAY_SIZE(display_cmd_encode_descr),
+                              &enc,
+                              buffer,
+                              buf_size);
+    if (ret < 0) {
+        LOG_ERR("Failed to encode display command JSON: %d", ret);
+        return ret;
+    }
 
 	return 0;
 }

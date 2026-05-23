@@ -17,12 +17,13 @@
 LOG_MODULE_REGISTER(app_main, LOG_LEVEL_DBG);
 
 #define ADSB_TOPIC "skyguard/gateway/aircraft"
-#define ACTUATOR_TOPIC  "actuator/cmd"
+#define ACTUATOR_TOPIC  "skyguard/actuator/command"
+#define DASHBOARD_TOPIC	"skyguard/dashboard/info"
 
 #define WIFI_SSID "iPhone"
 #define WIFI_PSK  "Ks201106"
 
-#define CMD_JSON_BUF_SIZE 128
+#define CMD_JSON_BUF_SIZE 256
 
 static struct mqtt_client client_ctx;
 
@@ -231,7 +232,7 @@ int main(void)
 	int rc;
 
 	char cmd_json[CMD_JSON_BUF_SIZE];
-	struct actuator_command cmd;
+	display_cmd cmd;
 
 	const char *topics[] = {
 		ADSB_TOPIC,
@@ -314,11 +315,11 @@ int main(void)
 
 		while (k_msgq_get(&actuator_command_queue, &cmd, K_NO_WAIT) == 0) {
 
-			rc = encode_actuator_command_json(&cmd,
+			rc = encode_display_cmd_json(&cmd,
 							  cmd_json,
 							  sizeof(cmd_json));
 			if (rc != 0) {
-				LOG_ERR("Failed to encode actuator command: %d", rc);
+				LOG_ERR("Failed to encode display command for actuator: %d", rc);
 				continue;
 			}
 
@@ -332,6 +333,29 @@ int main(void)
 				break;
 			}
 		}
+
+		while (k_msgq_get(&dashboard_command_queue, &cmd, K_NO_WAIT) == 0) {
+
+			rc = encode_display_cmd_json(&cmd,
+							  cmd_json,
+							  sizeof(cmd_json));
+			if (rc != 0) {
+				LOG_ERR("Failed to encode display command for dashboard: %d", rc);
+				continue;
+			}
+
+			rc = mqtt_client_publish(&client_ctx,
+						 DASHBOARD_TOPIC,
+						 cmd_json,
+						 MQTT_QOS_1_AT_LEAST_ONCE);
+			if (rc != 0) {
+				LOG_ERR("mqtt_client_publish failed: %d", rc);
+				mqtt_comm_disconnect(&client_ctx);
+				break;
+			}
+		}
+
+
 	}
 
 	return 0;

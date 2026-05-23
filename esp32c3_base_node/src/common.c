@@ -20,6 +20,11 @@ K_MSGQ_DEFINE(compute_queue,
 
 /* compute thread → main */
 K_MSGQ_DEFINE(actuator_command_queue,
-	      sizeof(struct actuator_command),
+	      sizeof(display_cmd),
+	      ACTUATOR_COMMAND_QUEUE_LEN,
+	      4);
+
+K_MSGQ_DEFINE(dashboard_command_queue,
+	      sizeof(display_cmd),
 	      ACTUATOR_COMMAND_QUEUE_LEN,
 	      4);

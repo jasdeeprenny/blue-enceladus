@@ -32,7 +32,7 @@ int decode_adsb_aircraft_json(char *json_string,
  * @param buf_size  Size of @p buffer in bytes.
  * @return 0 on success, negative errno on failure.
  */
-int encode_actuator_command_json(const struct actuator_command *cmd,
+int encode_display_cmd_json(const display_cmd *cmd,
 				 				 char *buffer,
 				 				 size_t buf_size);
 

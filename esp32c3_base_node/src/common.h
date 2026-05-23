@@ -19,6 +19,8 @@
 #define COMPUTE_QUEUE_LEN           8
 #define ACTUATOR_COMMAND_QUEUE_LEN  8
 
+#define RISK_LEVEL_LEN	8
+
 /* ADS-B aircraft state received over MQTT */
 struct adsb_aircraft_data {
 	char    hex[ADSB_HEX_LEN];
@@ -55,18 +57,43 @@ typedef struct {
     uint32_t valid_flags;
 } AircraftTelemetryMsg;
 
+// {"hex", 
+// "callsign", 
+// "risk_level", 
+// "distance", 
+// "bearing", 
+// "cpa_distance", 
+// "cpa_time", 
+// "latitude", 
+// "longitude", 
+// "altitude", 
+// "speed"}
 
 /* Command sent to the actuator over MQTT */
-struct actuator_command {
-	char    target_hex[ADSB_HEX_LEN];
-	char    risk[RISK_STR_LEN];   /* "high", "medium", or "low" */
-	int32_t track;
-};
+
+typedef struct {
+    uint32_t hex_id;
+    char callsign[AIRCRAFT_CALLSIGN_LEN];
+    char risk[RISK_LEVEL_LEN];
+
+    int32_t distance_m_x10;
+    int32_t bearing_deg_x10;
+    int32_t cpa_distance_m_x10;
+    int32_t cpa_time_s_x10;
+
+    int32_t latitude_e7;
+    int32_t longitude_e7;
+
+    int32_t altitude_m_x10;
+    uint16_t speed_kt_x10;
+} display_cmd;
 
 /* main → compute thread: decoded ADS-B frames */
 extern struct k_msgq compute_queue;
 
 /* compute thread → main: commands ready for MQTT publish */
 extern struct k_msgq actuator_command_queue;
+
+extern struct k_msgq dashboard_command_queue;
 
 #endif /* COMMON_H */

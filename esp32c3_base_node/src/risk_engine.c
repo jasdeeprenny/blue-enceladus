@@ -5,11 +5,14 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdint.h>
+#include <limits.h>
 
 #include "compute.h"
 #include "aircraft_tracking.h"
 #include "risk_engine.h"
 #include "gnss_thread.h"
+#include "common.h"
 
 #define RISK_ENGINE_THREAD_STACK_SIZE   4096
 #define RISK_ENGINE_THREAD_PRIORITY     5
@@ -22,6 +25,8 @@
 
 #define RISK_MAX_COAST_MS   10000u
 #define MIN_CPA_SPEED_MPS 1.0f
+
+#define DISPLAY_INVALID_X10 INT32_MIN
 
 
 K_SEM_DEFINE(risk_update_sem, 0, 1);
@@ -277,6 +282,34 @@ static const char *risk_level_to_string(enum RiskLevel level)
     }
 }
 
+
+
+static int32_t float_to_x10_i32(float value)
+{
+    // NaN check without needing math.h / isnan()
+    if (value != value) {
+        return DISPLAY_INVALID_X10;
+    }
+
+    // Clamp before scaling to avoid int32_t overflow
+    if (value > ((float)INT32_MAX / 10.0f)) {
+        return INT32_MAX;
+    }
+
+    if (value < ((float)(INT32_MIN + 1) / 10.0f)) {
+        return INT32_MIN + 1;
+    }
+
+    float scaled = value * 10.0f;
+
+    // Round to nearest integer
+    if (scaled >= 0.0f) {
+        return (int32_t)(scaled + 0.5f);
+    } else {
+        return (int32_t)(scaled - 0.5f);
+    }
+}
+
 void risk_engine_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);
@@ -292,8 +325,12 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
 
         k_mutex_lock(&aircraft_tracking_table_mutex, K_FOREVER);
 
-        uint32_t max_risk_hex;
-        enum RiskLevel max_risk_lvl;
+        // max risk aircraft information (actuator node info)
+        enum RiskLevel max_risk_lvl = RISK_LEVEL_SAFE;
+        EstimatedAircraftState max_risk_state;
+        AircraftGeometry max_risk_geometry;
+        AircraftCpa max_risk_cpa;
+        AircraftTrack *max_risk_track;
         
 
         for (int i = 0; i < MAX_TRACKED_AIRCRAFT; i++) {
@@ -302,6 +339,9 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
             EstimatedAircraftState state;
             AircraftGeometry geometry;
             AircraftCpa cpa;
+            display_cmd dashboard_cmd;
+            memset(&dashboard_cmd, 0, sizeof(dashboard_cmd));
+
 
             if (!track->in_use) {
                 continue;
@@ -351,13 +391,82 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
 
             enum RiskLevel risk = classify_aircraft_risk(&geometry, &cpa, &base_location);
 
-        printk("Risk hex=0x%06x callsign=%s level=%s\n",
-                state.hex_id,
-                state.callsign[0] ? state.callsign : "<unknown>",
-                risk_level_to_string(risk));
+            printk("Risk hex=0x%06x callsign=%s level=%s\n",
+                    state.hex_id,
+                    state.callsign[0] ? state.callsign : "<unknown>",
+                    risk_level_to_string(risk));
+            
+            // add to dashboard mqtt queue
+
+            dashboard_cmd.hex_id = state.hex_id;
+            strncpy(dashboard_cmd.callsign, state.callsign, sizeof(dashboard_cmd.callsign));
+            strcpy(dashboard_cmd.risk ,risk_level_to_string(risk));
+            dashboard_cmd.distance_m_x10 = float_to_x10_i32(geometry.distance_m);
+            dashboard_cmd.bearing_deg_x10 = float_to_x10_i32(geometry.bearing_deg);
+            dashboard_cmd.cpa_distance_m_x10 = float_to_x10_i32(cpa.distance_m);
+            dashboard_cmd.cpa_time_s_x10 = float_to_x10_i32(cpa.time_s);
+            dashboard_cmd.latitude_e7 = track->latitude_e7;
+            dashboard_cmd.longitude_e7 = track->longitude_e7;
+            dashboard_cmd.altitude_m_x10 = float_to_x10_i32(state.altitude_m);
+            dashboard_cmd.speed_kt_x10 = track->speed_kt_x10;
+
+            if (k_msgq_put(&dashboard_command_queue, &dashboard_cmd, K_NO_WAIT) != 0) {
+                LOG_WRN("dashboard command queue full — purging oldest entry");
+                k_msgq_purge(&dashboard_command_queue);
+
+                if (k_msgq_put(&dashboard_command_queue,
+                        &dashboard_cmd, K_NO_WAIT) != 0) {
+                    LOG_ERR("Failed to enqueue dashboard command after purge");
+                }
+            }
+
+            if (risk > max_risk_lvl) {
+                // new highest risk aircraft 
+                // store the information we need to give to actuator command queue here so 
+                // we don't have to search and find for information after loop.
+                    // hex_id
+                    // callsign
+                    // risk_lvl
+                    // altitude
+                    // speed
+                    // cpa north_m
+                    // cpa east_m
+                    // cpa time
+                
+                max_risk_lvl = risk;
+                max_risk_state = state;
+                max_risk_geometry = geometry;
+                max_risk_cpa = cpa;
+                max_risk_track = track;
+            }
 
         }
 
+        // send max risk aircraft to actuator node
+        display_cmd cmd;
+        memset(&cmd, 0, sizeof(cmd));
+
+        cmd.hex_id = max_risk_state.hex_id;
+		strncpy(cmd.callsign, max_risk_state.callsign, sizeof(cmd.callsign));
+        strcpy(cmd.risk ,risk_level_to_string(max_risk_lvl));
+        cmd.distance_m_x10 = float_to_x10_i32(max_risk_geometry.distance_m);
+        cmd.bearing_deg_x10 = float_to_x10_i32(max_risk_geometry.bearing_deg);
+        cmd.cpa_distance_m_x10 = float_to_x10_i32(max_risk_cpa.distance_m);
+        cmd.cpa_time_s_x10 = float_to_x10_i32(max_risk_cpa.time_s);
+        cmd.latitude_e7 = max_risk_track->latitude_e7;
+        cmd.longitude_e7 = max_risk_track->longitude_e7;
+        cmd.altitude_m_x10 = float_to_x10_i32(max_risk_state.altitude_m);
+        cmd.speed_kt_x10 = max_risk_track->speed_kt_x10;
+
+		if (k_msgq_put(&actuator_command_queue, &cmd, K_NO_WAIT) != 0) {
+			LOG_WRN("actuator_command_queue full — purging oldest entry");
+			k_msgq_purge(&actuator_command_queue);
+
+			if (k_msgq_put(&actuator_command_queue,
+				       &cmd, K_NO_WAIT) != 0) {
+				LOG_ERR("Failed to enqueue actuator command after purge");
+			}
+		}
 
 
         k_mutex_unlock(&aircraft_tracking_table_mutex);
