@@ -14,7 +14,7 @@
 #include "gnss_thread.h"
 #include "common.h"
 
-#define RISK_ENGINE_THREAD_STACK_SIZE   4096
+#define RISK_ENGINE_THREAD_STACK_SIZE   4096 * 2
 #define RISK_ENGINE_THREAD_PRIORITY     5
 
 #define EARTH_RADIUS_M      6371000.0f
@@ -27,6 +27,8 @@
 #define MIN_CPA_SPEED_MPS 1.0f
 
 #define DISPLAY_INVALID_X10 INT32_MIN
+
+#define TRACK_TIMEOUT       60000.0f
 
 
 K_SEM_DEFINE(risk_update_sem, 0, 1);
@@ -213,15 +215,15 @@ static void compute_aircraft_cpa(const EstimatedAircraftState *state, AircraftCp
 
     float t_cpa = -dot_pv / speed_sq;
 
-    // if t_cpa < 0: closest point was in past (aircraft moving away... low risk) = SAFE!
-    if (t_cpa < 0.0f) {
-        return;
-    }
-
     float cpa_x = px + (vx * t_cpa);
     float cpa_y = py + (vy * t_cpa);
 
-    out_cpa->valid = true;
+    // if t_cpa < 0: closest point was in past (aircraft moving away... low risk) = SAFE!
+    if (t_cpa <= 0.0f) {
+        out_cpa->valid = false;
+    } else {
+        out_cpa->valid = true;
+    }
     out_cpa->time_s = t_cpa;
     out_cpa->cpa_east_m = cpa_x;
     out_cpa->cpa_north_m = cpa_y;
@@ -327,11 +329,12 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
 
         // max risk aircraft information (actuator node info)
         enum RiskLevel max_risk_lvl = RISK_LEVEL_SAFE;
-        EstimatedAircraftState max_risk_state;
-        AircraftGeometry max_risk_geometry;
-        AircraftCpa max_risk_cpa;
-        AircraftTrack *max_risk_track;
-        
+        EstimatedAircraftState max_risk_state = {0};
+        AircraftGeometry max_risk_geometry = {0};
+        AircraftCpa max_risk_cpa = {0};
+        AircraftTrack *max_risk_track = NULL;
+        bool have_max_risk = false;
+
 
         for (int i = 0; i < MAX_TRACKED_AIRCRAFT; i++) {
             AircraftTrack *track = &aircraft_tracking_table.tracks[i];
@@ -344,6 +347,12 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
 
 
             if (!track->in_use) {
+                continue;
+            }
+
+            if (now_ms - track->last_seen_ms > TRACK_TIMEOUT) {
+                // DELETE OLD TRACK!!!
+                memset(track, 0, sizeof(*track));
                 continue;
             }
 
@@ -399,8 +408,13 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
             // add to dashboard mqtt queue
 
             dashboard_cmd.hex_id = state.hex_id;
-            strncpy(dashboard_cmd.callsign, state.callsign, sizeof(dashboard_cmd.callsign));
-            strcpy(dashboard_cmd.risk ,risk_level_to_string(risk));
+
+            snprintf(dashboard_cmd.callsign, sizeof(dashboard_cmd.callsign), "%s",
+            state.callsign[0] ? state.callsign : "");
+
+            snprintf(dashboard_cmd.risk, sizeof(dashboard_cmd.risk), "%s",
+            risk_level_to_string(risk));
+
             dashboard_cmd.distance_m_x10 = float_to_x10_i32(geometry.distance_m);
             dashboard_cmd.bearing_deg_x10 = float_to_x10_i32(geometry.bearing_deg);
             dashboard_cmd.cpa_distance_m_x10 = float_to_x10_i32(cpa.distance_m);
@@ -411,35 +425,32 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
             dashboard_cmd.speed_kt_x10 = track->speed_kt_x10;
 
             if (k_msgq_put(&dashboard_command_queue, &dashboard_cmd, K_NO_WAIT) != 0) {
-                LOG_WRN("dashboard command queue full — purging oldest entry");
+                printk("dashboard command queue full — purging oldest entry\n");
                 k_msgq_purge(&dashboard_command_queue);
 
                 if (k_msgq_put(&dashboard_command_queue,
                         &dashboard_cmd, K_NO_WAIT) != 0) {
-                    LOG_ERR("Failed to enqueue dashboard command after purge");
+                    printk("Failed to enqueue dashboard command after purge\n");
                 }
             }
 
-            if (risk > max_risk_lvl) {
-                // new highest risk aircraft 
-                // store the information we need to give to actuator command queue here so 
-                // we don't have to search and find for information after loop.
-                    // hex_id
-                    // callsign
-                    // risk_lvl
-                    // altitude
-                    // speed
-                    // cpa north_m
-                    // cpa east_m
-                    // cpa time
-                
+            if (geometry.valid && (!have_max_risk || risk > max_risk_lvl)) {
                 max_risk_lvl = risk;
                 max_risk_state = state;
                 max_risk_geometry = geometry;
                 max_risk_cpa = cpa;
                 max_risk_track = track;
+                have_max_risk = true;
             }
+        }
 
+
+        if (!have_max_risk || max_risk_track == NULL) {
+            printk("Risk engine: no valid aircraft for actuator command\n");
+
+            k_mutex_unlock(&aircraft_tracking_table_mutex);
+            k_sleep(K_MSEC(1000));
+            continue;
         }
 
         // send max risk aircraft to actuator node
@@ -447,24 +458,53 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
         memset(&cmd, 0, sizeof(cmd));
 
         cmd.hex_id = max_risk_state.hex_id;
-		strncpy(cmd.callsign, max_risk_state.callsign, sizeof(cmd.callsign));
-        strcpy(cmd.risk ,risk_level_to_string(max_risk_lvl));
+
+        snprintf(cmd.callsign, sizeof(cmd.callsign), "%s",
+                max_risk_state.callsign[0] ? max_risk_state.callsign : "");
+
+        snprintf(cmd.risk, sizeof(cmd.risk), "%s",
+                risk_level_to_string(max_risk_lvl));
+
         cmd.distance_m_x10 = float_to_x10_i32(max_risk_geometry.distance_m);
         cmd.bearing_deg_x10 = float_to_x10_i32(max_risk_geometry.bearing_deg);
-        cmd.cpa_distance_m_x10 = float_to_x10_i32(max_risk_cpa.distance_m);
-        cmd.cpa_time_s_x10 = float_to_x10_i32(max_risk_cpa.time_s);
+        cmd.cpa_distance_m_x10 = max_risk_cpa.valid
+                                ? float_to_x10_i32(max_risk_cpa.distance_m)
+                                : DISPLAY_INVALID_X10;
+        cmd.cpa_time_s_x10 = max_risk_cpa.valid
+                            ? float_to_x10_i32(max_risk_cpa.time_s)
+                            : DISPLAY_INVALID_X10;
+
         cmd.latitude_e7 = max_risk_track->latitude_e7;
         cmd.longitude_e7 = max_risk_track->longitude_e7;
-        cmd.altitude_m_x10 = float_to_x10_i32(max_risk_state.altitude_m);
+        cmd.altitude_m_x10 = max_risk_state.altitude_valid
+                            ? float_to_x10_i32(max_risk_state.altitude_m)
+                            : DISPLAY_INVALID_X10;
         cmd.speed_kt_x10 = max_risk_track->speed_kt_x10;
 
+
+        // // send max risk aircraft to actuator node
+        // display_cmd cmd;
+        // memset(&cmd, 0, sizeof(cmd));
+
+        // cmd.hex_id = max_risk_state.hex_id;
+		// strncpy(cmd.callsign, max_risk_state.callsign, sizeof(cmd.callsign));
+        // strcpy(cmd.risk ,risk_level_to_string(max_risk_lvl));
+        // cmd.distance_m_x10 = float_to_x10_i32(max_risk_geometry.distance_m);
+        // cmd.bearing_deg_x10 = float_to_x10_i32(max_risk_geometry.bearing_deg);
+        // cmd.cpa_distance_m_x10 = float_to_x10_i32(max_risk_cpa.distance_m);
+        // cmd.cpa_time_s_x10 = float_to_x10_i32(max_risk_cpa.time_s);
+        // cmd.latitude_e7 = max_risk_track->latitude_e7;
+        // cmd.longitude_e7 = max_risk_track->longitude_e7;
+        // cmd.altitude_m_x10 = float_to_x10_i32(max_risk_state.altitude_m);
+        // cmd.speed_kt_x10 = max_risk_track->speed_kt_x10;
+
 		if (k_msgq_put(&actuator_command_queue, &cmd, K_NO_WAIT) != 0) {
-			LOG_WRN("actuator_command_queue full — purging oldest entry");
+			printk("actuator_command_queue full — purging oldest entry\n");
 			k_msgq_purge(&actuator_command_queue);
 
 			if (k_msgq_put(&actuator_command_queue,
 				       &cmd, K_NO_WAIT) != 0) {
-				LOG_ERR("Failed to enqueue actuator command after purge");
+				printk("Failed to enqueue actuator command after purge\n");
 			}
 		}
 

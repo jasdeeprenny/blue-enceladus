@@ -17,8 +17,8 @@ LOG_MODULE_REGISTER(compute, LOG_LEVEL_DBG);
 
 void compute_thread(void)
 {
-	struct adsb_aircraft_data aircraft;
-	struct actuator_command   cmd;
+	// struct adsb_aircraft_data aircraft;
+	//struct actuator_command   cmd;
 
 	AircraftJsonQueueItem item;
 
@@ -41,7 +41,7 @@ void compute_thread(void)
 
         AircraftTelemetryMsg msg = {0};
 
-        if (!decode_aircraft_json(&item, item.len, &msg)) {
+        if (!decode_aircraft_json(item.payload, item.len, &msg)) {
             // error decoding aircraft json payload
             continue;
         }

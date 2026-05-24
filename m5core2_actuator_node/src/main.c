@@ -1,275 +1,316 @@
-#include <zephyr/kernel.h>
-#include <zephyr/net/net_if.h>
-#include <zephyr/net/net_ip.h>
-#include <zephyr/net/net_mgmt.h>
-#include <zephyr/net/wifi_mgmt.h>
-#include <zephyr/net/socket.h>
-#include <zephyr/data/json.h>
-#include <zephyr/drivers/display.h>
+/*
+ * main.c — M5Core2 actuator node
+ *
+ * Subscribes to actuator/cmd, decodes each command, and fans the result
+ * out to two queues:
+ *   actuator_command_queue  → display thread (full struct)
+ *   risk_queue              → speaker + vibrator threads (uint32_t level)
+ */
 
-#include <stdio.h>
-#include <string.h>
 #include <errno.h>
-#include <stdlib.h>
+#include <string.h>
 #include <stdbool.h>
 
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/net/mqtt.h>
+#include <zephyr/net/net_if.h>
+#include <zephyr/net/net_mgmt.h>
+#include <zephyr/net/wifi_mgmt.h>
+#include <zephyr/net/net_event.h>
+#include <zephyr/drivers/display.h>
 
-static void update_ip_(void)
+#include "common.h"
+#include "mqtt_client.h"
+#include "json_utils.h"
+
+LOG_MODULE_REGISTER(app_main, LOG_LEVEL_DBG);
+
+#define ACTUATOR_TOPIC "skyguard/actuator/command"
+
+#define WIFI_SSID "iPhone"
+#define WIFI_PSK  "Ks201106"
+
+static struct mqtt_client client_ctx;
+
+static struct net_mgmt_event_callback wifi_cb;
+static struct net_mgmt_event_callback ipv4_cb;
+
+K_SEM_DEFINE(wifi_connected_sem, 0, 1);
+K_SEM_DEFINE(ipv4_bound_sem,     0, 1);
+
+static volatile bool wifi_connected;
+static volatile bool ipv4_ready;
+
+static void wifi_event_handler(struct net_mgmt_event_callback *cb,
+			       uint64_t mgmt_event,
+			       struct net_if *iface)
+{
+	switch (mgmt_event) {
+	case NET_EVENT_WIFI_CONNECT_RESULT:
+		LOG_INF("Wi-Fi connected");
+		wifi_connected = true;
+		k_sem_give(&wifi_connected_sem);
+		break;
+
+	case NET_EVENT_WIFI_DISCONNECT_RESULT:
+		LOG_INF("Wi-Fi disconnected");
+		wifi_connected = false;
+		ipv4_ready = false;
+		k_sem_reset(&wifi_connected_sem);
+        k_sem_reset(&ipv4_bound_sem);
+		break;
+
+	default:
+		break;
+	}
+}
+
+static void ipv4_event_handler(struct net_mgmt_event_callback *cb,
+			       uint64_t mgmt_event,
+			       struct net_if *iface)
+{
+	char addr[NET_IPV4_ADDR_LEN];
+	struct net_if_ipv4 *ipv4 = iface->config.ip.ipv4;
+
+	if (mgmt_event != NET_EVENT_IPV4_DHCP_BOUND) {
+		return;
+	}
+
+	if (ipv4 == NULL) {
+		return;
+	}
+
+	net_addr_ntop(AF_INET,
+		      &ipv4->unicast[0].ipv4.address.in_addr,
+		      addr,
+		      sizeof(addr));
+
+	LOG_INF("DHCP bound, IPv4 address: %s", addr);
+	ipv4_ready = true;
+	k_sem_give(&ipv4_bound_sem);
+}
+
+static int wifi_connect_blocking(void)
+{
+	int rc;
+	struct net_if *iface = net_if_get_default();
+
+	if (iface == NULL) {
+		LOG_ERR("No default network interface");
+		return -ENODEV;
+	}
+
+	k_sem_reset(&wifi_connected_sem);
+    k_sem_reset(&ipv4_bound_sem);
+
+	struct wifi_connect_req_params wifi_params = {
+		.ssid        = WIFI_SSID,
+		.ssid_length = strlen(WIFI_SSID),
+		.psk         = WIFI_PSK,
+		.psk_length  = strlen(WIFI_PSK),
+		.channel     = WIFI_CHANNEL_ANY,
+		.security    = WIFI_SECURITY_TYPE_PSK,
+		.band        = WIFI_FREQ_BAND_2_4_GHZ,
+	};
+
+	LOG_INF("Connecting to Wi-Fi SSID: %s", WIFI_SSID);
+
+	rc = net_mgmt(NET_REQUEST_WIFI_CONNECT,
+		      iface,
+		      &wifi_params,
+		      sizeof(wifi_params));
+	if (rc != 0) {
+		LOG_ERR("Wi-Fi connect request failed: %d", rc);
+		return rc;
+	}
+
+	rc = k_sem_take(&wifi_connected_sem, K_SECONDS(20));
+	if (rc != 0) {
+		LOG_ERR("Timed out waiting for Wi-Fi connection");
+		return -ETIMEDOUT;
+	}
+
+	rc = k_sem_take(&ipv4_bound_sem, K_SECONDS(20));
+	if (rc != 0) {
+		LOG_ERR("Timed out waiting for DHCP IPv4 address");
+		return -ETIMEDOUT;
+	}
+
+	return 0;
+}
+
+static int wifi_reconnect_blocking(void)
 {
     struct net_if *iface = net_if_get_default();
-    ip_assigned = false;
 
-    if (iface && iface->config.ip.ipv4) {
-        struct net_if_ipv4 *ipv4 = iface->config.ip.ipv4;
-        for (int i = 0; i < NET_IF_MAX_IPV4_ADDR; i++) {
-            if (ipv4->unicast[i].ipv4.is_used) {
-                char buf[NET_IPV4_ADDR_LEN];
-                char ip_str[64];
+    net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface, NULL, 0);
+    k_sleep(K_SECONDS(5));
 
-                net_addr_ntop(AF_INET,
-                              &ipv4->unicast[i].ipv4.address.in_addr,
-                              buf, sizeof(buf));
-
-                snprintf(ip_str, sizeof(ip_str), "IP: %s", buf);
-                lv_label_set_text(label_ip, ip_str);
-                lv_label_set_text(label_wifi, "WiFi: Connected");
-                printk("IP: %s\n", buf);
-
-                ip_assigned = true;
-                wifi_connected = true;
-                break;
-            }
-        }
-    }
-
-    if (!ip_assigned) {
-        lv_label_set_text(label_ip, "IP: Not assigned");
-    }
-
-    lv_task_handler();
+    return wifi_connect_blocking();
 }
 
-static int wifi_request_connect(void)
+static int mqtt_connect_and_subscribe(const char *const *topics, size_t topic_count)
 {
-    struct net_if *iface = net_if_get_default();
+	int rc;
 
-    if (!iface) {
-        lv_label_set_text(label_wifi, "WiFi: No interface");
-        lv_task_handler();
-        return -ENODEV;
-    }
+	rc = mqtt_client_connect(&client_ctx);
+	if (rc != 0) {
+		LOG_ERR("mqtt_client_connect failed: %d", rc);
+		return rc;
+	}
 
-    struct wifi_connect_req_params params = {
-        .ssid        = WIFI_SSID,
-        .ssid_length = strlen(WIFI_SSID),
-        .psk         = WIFI_PASS,
-        .psk_length  = strlen(WIFI_PASS),
-        .security    = WIFI_SECURITY_TYPE_PSK,
-        .channel     = WIFI_CHANNEL_ANY,
-        .mfp         = WIFI_MFP_OPTIONAL,
-    };
+	rc = mqtt_client_subscribe(&client_ctx,
+				   topics,
+				   topic_count,
+				   MQTT_QOS_0_AT_MOST_ONCE);
+	if (rc != 0) {
+		LOG_ERR("mqtt_client_subscribe failed: %d", rc);
+		mqtt_comm_disconnect(&client_ctx);
+		return rc;
+	}
 
-    lv_label_set_text(label_wifi, "WiFi: Connecting...");
-    lv_task_handler();
-
-    return net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &params, sizeof(params));
+	LOG_INF("MQTT connected and subscribed");
+	return 0;
 }
 
-static void net_event_handler(struct net_mgmt_event_callback *cb,
-                              uint64_t event, struct net_if *iface)
+static void mqtt_message_handler(const char    *topic,
+				 const uint8_t *payload,
+				 size_t         payload_len)
 {
-    ARG_UNUSED(iface);
+	int rc;
+	struct display_command cmd;
+	uint8_t risk_level;
 
-    if (event == NET_EVENT_WIFI_CONNECT_RESULT) {
-        const struct wifi_status *s = (const struct wifi_status *)cb->info;
+	if (strcmp(topic, ACTUATOR_TOPIC) != 0) {
+		return;
+	}
 
-        if (s && s->status == 0) {
-            wifi_connected = true;
-            reconnect_requested = false;
-            lv_label_set_text(label_wifi, "WiFi: Connected");
-            printk("WiFi connected\n");
-        } else {
-            wifi_connected = false;
-            ip_assigned = false;
-            reconnect_requested = true;
-            lv_label_set_text(label_wifi, "WiFi: Failed, retrying...");
-            lv_label_set_text(label_ip, "IP: Not assigned");
-            printk("WiFi connection failed\n");
-        }
-    } else if (event == NET_EVENT_WIFI_DISCONNECT_RESULT) {
-        wifi_connected = false;
-        ip_assigned = false;
-        reconnect_requested = true;
-        lv_label_set_text(label_wifi, "WiFi: Disconnected, retrying...");
-        lv_label_set_text(label_ip, "IP: Not assigned");
-        printk("WiFi disconnected\n");
-    } else if (event == NET_EVENT_IPV4_ADDR_ADD ||
-               event == NET_EVENT_IPV4_DHCP_BOUND) {
-        update_ip_label();
-    }
+	LOG_INF("========== MQTT MESSAGE RECEIVED ==========");
+	LOG_INF("Topic:   %s", topic);
+	LOG_INF("Payload: %s", payload);
+	LOG_INF("===========================================");
 
-    lv_task_handler();
-}
+	char json_buf[CONFIG_MQTT_PAYLOAD_SIZE + 1];
 
-static void wifi_init_events(void)
-{
-    net_mgmt_init_event_callback(&net_cb, net_event_handler,
-                                 NET_EVENT_WIFI_CONNECT_RESULT |
-                                 NET_EVENT_WIFI_DISCONNECT_RESULT |
-                                 NET_EVENT_IPV4_ADDR_ADD |
-                                 NET_EVENT_IPV4_DHCP_BOUND);
-    net_mgmt_add_event_callback(&net_cb);
-}
+	if (payload_len >= sizeof(json_buf)) {
+		LOG_ERR("Payload too large for json_buf (%zu bytes)", payload_len);
+		return;
+	}
 
-static void udp_receive_loop(void)
-{
-    int sock = -1;
-    char buf[RECV_BUF_SIZE];
+	memcpy(json_buf, payload, payload_len);
+	json_buf[payload_len] = '\0';
 
-    while (1) {
-        if (reconnect_requested || (!wifi_connected && !ip_assigned)) {
-            int ret = wifi_request_connect();
-            if (ret) {
-                printk("WiFi connect request failed: %d\n", ret);
-            }
+	rc = decode_actuator_command_json(json_buf, payload_len, &cmd);
+	if (rc != 0) {
+		LOG_ERR("Actuator command decode failed: %d", rc);
+		return;
+	}
 
-            reconnect_requested = false;
+	if (strcmp(cmd.risk, "DANGER") == 0) {
+		risk_level = RISK_LEVEL_DANGER;
+	} else if (strcmp(cmd.risk, "WARNING") == 0) {
+		risk_level = RISK_LEVEL_WARNING;
+	} else {
+		risk_level = RISK_LEVEL_SAFE;
+	}
 
-            for (int i = 0; i < 20; i++) {
-                update_ip_label();
-                if (ip_assigned) {
-                    break;
-                }
-                k_msleep(250);
-            }
-        }
+	if (k_msgq_put(&display_command_queue, &cmd, K_NO_WAIT) != 0) {
+		LOG_WRN("display_command_queue full — dropping frame for %s",
+			cmd.hex_id);
+	}
+ 
+	if (k_msgq_put(&vibrator_risk_queue, &risk_level, K_NO_WAIT) != 0) {
+		LOG_WRN("vibrator_risk_queue full — dropping risk for %s", cmd.hex_id);
+	}
 
-        if (!ip_assigned) {
-            lv_task_handler();
-            k_msleep(200);
-            continue;
-        }
-
-        if (sock < 0) {
-            sock = zsock_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            if (sock < 0) {
-                lv_label_set_text(label_wifi, "UDP: Socket error");
-                lv_task_handler();
-                k_msleep(1000);
-                continue;
-            }
-
-            struct timeval timeout = {
-                .tv_sec = 0,
-                .tv_usec = 200000
-            };
-
-            zsock_setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO,
-                             &timeout, sizeof(timeout));
-
-            struct sockaddr_in addr = {
-                .sin_family      = AF_INET,
-                .sin_port        = htons(LISTEN_PORT),
-                .sin_addr.s_addr = htonl(INADDR_ANY),
-            };
-
-            if (zsock_bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-                lv_label_set_text(label_wifi, "UDP: Bind error");
-                lv_task_handler();
-                zsock_close(sock);
-                sock = -1;
-                k_msleep(1000);
-                continue;
-            }
-
-            printk("Listening on port %d\n", LISTEN_PORT);
-        }
-
-        struct sockaddr_in src;
-        socklen_t srclen = sizeof(src);
-        int len = zsock_recvfrom(sock, buf, sizeof(buf) - 1, 0,
-                                 (struct sockaddr *)&src, &srclen);
-
-        if (len < 0) {
-            if (!ip_assigned || !wifi_connected) {
-                zsock_close(sock);
-                sock = -1;
-            }
-            lv_task_handler();
-            k_msleep(50);
-            continue;
-        }
-
-        if (len == 0) {
-            continue;
-        }
-
-        buf[len] = '\0';
-
-        char src_ip[NET_IPV4_ADDR_LEN] = {0};
-        net_addr_ntop(AF_INET, &src.sin_addr, src_ip, sizeof(src_ip));
-        uint16_t src_port = ntohs(src.sin_port);
-
-        struct position pos = {0};
-        int parse_ret = json_obj_parse(buf, len, position_descr,
-                                       ARRAY_SIZE(position_descr), &pos);
-
-        if (parse_ret >= 0) {
-            double px = pos.x / 1000.0;
-            double py = pos.y / 1000.0;
-            double px_k = pos.x_k / 1000.0;
-            double py_k = pos.y_k / 1000.0;
-
-            printk("packet from %s:%u -> x=%d.%03d y=%d.%03d x_k=%d.%03d y_k=%d.%03d\n",
-                   src_ip, src_port,
-                   (int)px, abs((int)(px * 1000) % 1000),
-                   (int)py, abs((int)(py * 1000) % 1000),
-                   (int)px_k, abs((int)(px_k * 1000) % 1000),
-                   (int)py_k, abs((int)(py_k * 1000) % 1000));
-
-            lv_obj_set_pos(dot, coord_to_screen_x(py), coord_to_screen_y(px));
-            lv_obj_set_pos(dot_k, coord_to_screen_x(py_k), coord_to_screen_y(px_k));
-            show_xy_mode(px, py, px_k, py_k);
-        } else {
-            printk("[SNIFFER] %s:%u -> %s\n", src_ip, src_port, buf);
-            show_sniffer_mode(src_ip, src_port, buf);
-        }
-
-        lv_task_handler();
-    }
+	if (k_msgq_put(&speaker_risk_queue, &risk_level, K_NO_WAIT) != 0) {
+		LOG_WRN("speaker_risk_queue full — dropping risk for %s", cmd.hex_id);
+	}
 }
 
 int main(void)
 {
-    const struct device *display = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
-    if (display) {
-        display_blanking_off(display);
+	int rc;
+
+	const char *topics[] = {
+		ACTUATOR_TOPIC,
+	};
+
+	LOG_INF("Actuator MQTT client starting");
+
+	net_mgmt_init_event_callback(&wifi_cb,
+				     wifi_event_handler,
+				     NET_EVENT_WIFI_CONNECT_RESULT |
+				     NET_EVENT_WIFI_DISCONNECT_RESULT);
+	net_mgmt_add_event_callback(&wifi_cb);
+
+	net_mgmt_init_event_callback(&ipv4_cb,
+				     ipv4_event_handler,
+				     NET_EVENT_IPV4_DHCP_BOUND);
+	net_mgmt_add_event_callback(&ipv4_cb);
+
+	/* Connect Wi-Fi forever until successful */
+	while (wifi_connect_blocking() != 0) {
+		LOG_ERR("Wi-Fi failed — retrying in 5 seconds");
+		k_sleep(K_SECONDS(5));
+	}
+
+	LOG_INF("Wi-Fi ready. Starting MQTT.");
+
+    rc = mqtt_comm_init(&client_ctx, mqtt_message_handler);
+    if (rc != 0) {
+        LOG_ERR("mqtt_comm_init failed: %d", rc);
+        return 0;
     }
 
-    lv_init();
+	/* Connect MQTT forever until successful */
+	while (mqtt_connect_and_subscribe(topics, ARRAY_SIZE(topics)) != 0) {
+		LOG_ERR("MQTT setup failed — retrying in 5 seconds");
+		k_sleep(K_SECONDS(5));
+	}
 
-    lv_obj_t *screen = lv_scr_act();
-    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+	LOG_INF("Subscribed to %s", ACTUATOR_TOPIC);
 
-    label_wifi = lv_label_create(screen);
-    lv_label_set_text(label_wifi, "WiFi: Initialising...");
-    lv_obj_set_style_text_color(label_wifi, lv_color_make(180, 220, 0), 0);
-    lv_obj_set_width(label_wifi, 300);
-    lv_obj_set_style_text_align(label_wifi, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(label_wifi, LV_ALIGN_TOP_MID, 0, 185);
+    while (1) {
 
-    label_ip = lv_label_create(screen);
-    lv_label_set_text(label_ip, "IP: Not assigned");
-    lv_obj_set_style_text_color(label_ip, lv_color_make(0, 180, 255), 0);
-    lv_obj_set_width(label_ip, 300);
-    lv_obj_set_style_text_align(label_ip, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(label_ip, LV_ALIGN_TOP_MID, 0, 205);
+		if (!wifi_connected || !ipv4_ready) {
+			LOG_ERR("Wi-Fi/IP down — reconnecting");
 
-    lv_task_handler();
+			mqtt_comm_disconnect(&client_ctx);
 
-    wifi_init_events();
-    reconnect_requested = true;
-    udp_receive_loop();
+			while (wifi_reconnect_blocking() != 0) {
+				LOG_ERR("Wi-Fi reconnect failed — retrying");
+				k_sleep(K_SECONDS(5));
+			}
 
-    return 0;
+			while (mqtt_connect_and_subscribe(topics, ARRAY_SIZE(topics)) != 0) {
+				LOG_ERR("MQTT reconnect failed — retrying");
+				k_sleep(K_SECONDS(5));
+			}
+
+			continue;
+		}
+
+		if (!mqtt_client_is_connected()) {
+			LOG_ERR("MQTT disconnected — reconnecting");
+
+			mqtt_comm_disconnect(&client_ctx);
+
+			while (mqtt_connect_and_subscribe(topics, ARRAY_SIZE(topics)) != 0) {
+				LOG_ERR("MQTT reconnect failed — retrying");
+				k_sleep(K_SECONDS(5));
+			}
+
+			continue;
+		}
+
+		rc = mqtt_client_process(&client_ctx);
+		if (rc != 0) {
+			LOG_ERR("MQTT process error %d", rc);
+			mqtt_comm_disconnect(&client_ctx);
+			continue;
+		}
+	}
+	return 0;
 }

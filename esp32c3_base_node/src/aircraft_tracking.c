@@ -134,7 +134,7 @@ int aircraft_tracking_update(const AircraftTelemetryMsg *msg, uint32_t now_ms)
 
     if (track == NULL) {    // logical error has occured... this case should be impossible
         k_mutex_unlock(&aircraft_tracking_table_mutex);
-        return;
+        return 0;
     }
 
     track->last_seen_ms = now_ms;   // in case the aircraft track already exists

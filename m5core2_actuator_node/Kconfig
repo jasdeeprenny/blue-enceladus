@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "Secure MQTT Application"
+
+rsource "Kconfig.mqtt"
+
+source "Kconfig.zephyr"

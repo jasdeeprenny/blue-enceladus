@@ -117,11 +117,11 @@ struct actuator_command_encode {
 	int32_t     track;
 };
 
-static const struct json_obj_descr actuator_command_encode_descr[] = {
-	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, target_hex, JSON_TOK_STRING),
-	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, risk,       JSON_TOK_STRING),
-	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, track,      JSON_TOK_NUMBER),
-};
+// static const struct json_obj_descr actuator_command_encode_descr[] = {
+// 	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, target_hex, JSON_TOK_STRING),
+// 	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, risk,       JSON_TOK_STRING),
+// 	JSON_OBJ_DESCR_PRIM(struct actuator_command_encode, track,      JSON_TOK_NUMBER),
+// };
 
 struct display_cmd_encode {
     uint32_t hex_id;
@@ -171,10 +171,10 @@ int encode_display_cmd_json(const display_cmd *cmd,
 		return -EINVAL;
 	}
 
-	if (cmd->callsign[0] == '\0') {
-		LOG_ERR("display_cmd callsign is empty");
-		return -EINVAL;
-	}
+	// if (cmd->callsign[0] == '\0') {
+	// 	LOG_ERR("display_cmd callsign is empty");
+	// 	return -EINVAL;
+	// }
 
     if (cmd->risk[0] == '\0') {
         LOG_ERR("display_cmd risk is empty");

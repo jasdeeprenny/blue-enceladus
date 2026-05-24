@@ -13,6 +13,7 @@
 #include "common.h"
 #include "mqtt_client.h"
 #include "json_utils.h"
+#include "aircraft_tracking.h"
 
 LOG_MODULE_REGISTER(app_main, LOG_LEVEL_DBG);
 
@@ -23,7 +24,7 @@ LOG_MODULE_REGISTER(app_main, LOG_LEVEL_DBG);
 #define WIFI_SSID "iPhone"
 #define WIFI_PSK  "Ks201106"
 
-#define CMD_JSON_BUF_SIZE 256
+#define CMD_JSON_BUF_SIZE 512
 
 static struct mqtt_client client_ctx;
 
@@ -173,8 +174,8 @@ static void mqtt_message_handler(const char *topic,
 				 const uint8_t *payload,
 				 size_t payload_len)
 {
-	int rc;
-	struct adsb_aircraft_data aircraft_data;
+	// int rc;
+	// struct adsb_aircraft_data aircraft_data;
  
 	if (strcmp(topic, ADSB_TOPIC) != 0) {
 		return;
