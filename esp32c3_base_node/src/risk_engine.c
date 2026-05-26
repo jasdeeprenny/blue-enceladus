@@ -321,6 +321,9 @@ void risk_engine_entry(void *p1, void *p2, void *p3) {
     while (1) {     
         // this thread should wake/run risk engine when AircraftTrackingTable has been updated or every 1 second (timeout)
         k_sem_take(&risk_update_sem, K_MSEC(1000));
+        if (!gnss_base_is_locked()) {
+            continue;   // if base is not locked, we cannot calculate risk
+        }
 
         uint32_t now_ms = k_uptime_get_32();
         printk("Risk engine running at %u ms\n", now_ms);

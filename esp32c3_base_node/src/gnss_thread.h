@@ -13,7 +13,6 @@ typedef struct {
 } gnss_base_snapshot_t;
 
 bool gnss_base_is_locked(void);
-void gnss_get_base_snapshot(gnss_base_snapshot_t *out);
 void gnss_reset_base_lock(void);
 
 typedef struct {
