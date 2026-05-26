@@ -20,6 +20,9 @@
 #define XA1110_READS_PER_POLL       8
 #define NMEA_SENTENCE_MAX_LEN       96
 
+K_MUTEX_DEFINE(gnss_mutex);
+
+
 BaseLocation base_location = {
     .locked = false,
 
@@ -254,7 +257,7 @@ static bool gga_sentence_is_usable(const char *sentence)
 
     int fix_quality = atoi(fields[6]);
     int num_sats = atoi(fields[7]);
-    int hdop_x100 = (int)(atof(fields[8]) * 100.0f);
+    int hdop_x100 = (int)(atof(fields[8]) * (double)100.0f);
 
     
     // printk("GGA quality: fix=%d sats=%d hdop_x100=%d\n",
@@ -438,7 +441,7 @@ static void handle_nmea_sentence(const char *sentence)
     }
 
     if (!gga_sentence_is_usable(sentence)) {
-        //printk("GGA sentence is not usable yet\n");
+        printk("GGA sentence is not usable yet\n");
         return;
     }
 
@@ -488,7 +491,6 @@ static void gnss_thread(void *p1, void *p2, void *p3)
     }
 }
 
-K_MUTEX_DEFINE(gnss_mutex);
 
 K_THREAD_DEFINE(gnss_thread_id, GNSS_STACKSIZE, 
                 gnss_thread, NULL, NULL, NULL, 

@@ -28,5 +28,4 @@ typedef struct {
     float warning_lookahead_s;
 } BaseLocation;
 extern BaseLocation base_location;
-
 #endif
