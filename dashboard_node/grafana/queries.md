@@ -48,3 +48,45 @@ from(bucket: "aircraft")
   |> filter(fn: (r) => r._measurement == "aircraft")
   |> filter(fn: (r) => r._field == "altitude")
   |> group(columns: ["hex"])
+
+## 5. Table - Processed Data
+from(bucket: "aircraft")
+  |> range(start: -1m)
+  |> filter(fn: (r) => r._measurement == "aircraft_processed")
+  |> filter(fn: (r) =>
+    r._field == "distance" or
+    r._field == "bearing" or
+    r._field == "cpa_distance" or
+    r._field == "cpa_time"
+  )
+  |> toFloat()
+  |> group(columns: ["hex", "callsign", "risk_level", "_field"])
+  |> last()
+  |> group(columns: ["hex", "callsign", "risk_level"])
+  |> pivot(rowKey: ["hex", "callsign", "risk_level"], columnKey: ["_field"], valueColumn: "_value")
+  |> keep(columns: [
+    "hex",
+    "callsign",
+    "risk_level",
+    "distance",
+    "bearing",
+    "cpa_distance",
+    "cpa_time"
+  ])
+  |> group()
+
+## Geomap - Processed Data
+from(bucket: "aircraft")
+  |> range(start: -1m)
+  |> filter(fn: (r) => r._measurement == "aircraft_processed")
+  |> filter(fn: (r) =>
+    r._field == "latitude" or
+    r._field == "longitude"
+  )
+  |> group(columns: ["hex", "callsign", "risk_level", "_field"])
+  |> last()
+  |> group(columns: ["hex", "callsign", "risk_level"])
+  |> pivot(rowKey: ["hex", "callsign", "risk_level"], columnKey: ["_field"], valueColumn: "_value")
+  |> filter(fn: (r) => exists r.latitude and exists r.longitude)
+  |> keep(columns: ["hex", "callsign", "risk_level", "latitude", "longitude"])
+  |> group()

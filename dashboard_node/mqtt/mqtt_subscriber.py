@@ -6,7 +6,7 @@ BROKER_IP = "172.20.10.13"
 BROKER_PORT = 8883
 MQTT_CLIENT_ID = "PC"
 MQTT_TOPIC_RAW = "skyguard/gateway/aircraft"
-MQTT_TOPIC_PROCESSED = "skyguard/base/risk"
+MQTT_TOPIC_PROCESSED = "skyguard/dashboard/info"
 CA_CERT_PATH = "./mqtt/ca.crt"
 
 # Callback when connected to the MQTT broker
